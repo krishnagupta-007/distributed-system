@@ -1,0 +1,33 @@
+services:
+  node1:
+    build: .
+    environment:
+      NODE_ID: node1
+      DATABASE_PATH: /data/node1.db
+      PEERS: http://node2:8000,http://node3:8000
+      WRITE_QUORUM: 2
+    ports: ["8001:8000"]
+    volumes: ["node1-data:/data"]
+    depends_on: [node2, node3]
+  node2:
+    build: .
+    environment:
+      NODE_ID: node2
+      DATABASE_PATH: /data/node2.db
+      PEERS: http://node1:8000,http://node3:8000
+      WRITE_QUORUM: 2
+    ports: ["8002:8000"]
+    volumes: ["node2-data:/data"]
+  node3:
+    build: .
+    environment:
+      NODE_ID: node3
+      DATABASE_PATH: /data/node3.db
+      PEERS: http://node1:8000,http://node2:8000
+      WRITE_QUORUM: 2
+    ports: ["8003:8000"]
+    volumes: ["node3-data:/data"]
+volumes:
+  node1-data:
+  node2-data:
+  node3-data:
