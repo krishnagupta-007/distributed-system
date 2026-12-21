@@ -8,6 +8,7 @@ from app.replication import replicate
 
 storage: Storage
 
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     global storage
@@ -17,11 +18,23 @@ async def lifespan(app: FastAPI):
     storage = Storage(DATABASE_PATH)
     yield
 
-app = FastAPI(title="MiniKV", version="1.0.0", lifespan=lifespan)
+
+app = FastAPI(title="MiniKV", version="1.1.0", lifespan=lifespan)
+
+
+def validate_key(key: str) -> None:
+    if not key or len(key) > 256:
+        raise HTTPException(status_code=400, detail="Key must be 1-256 characters")
+
 
 @app.get("/health")
 async def health() -> dict:
+    try:
+        storage.count()
+    except Exception as exc:
+        raise HTTPException(status_code=503, detail="Storage unavailable") from exc
     return {"status": "healthy", "node_id": NODE_ID}
+
 
 @app.get("/cluster")
 async def cluster() -> dict:
@@ -29,10 +42,10 @@ async def cluster() -> dict:
             "total_nodes": 1 + len(PEERS), "peers": PEERS,
             "stored_keys": storage.count()}
 
+
 @app.put("/kv/{key}")
 async def put_value(key: str, body: ValueRequest) -> dict:
-    if not key or len(key) > 256:
-        raise HTTPException(status_code=400, detail="Key must be 1-256 characters")
+    validate_key(key)
     version = storage.put(key, body.value)
     acknowledgements, replicated_to = await replicate(key, body.value, version, NODE_ID)
     if acknowledgements < WRITE_QUORUM:
@@ -45,14 +58,23 @@ async def put_value(key: str, body: ValueRequest) -> dict:
             "node_id": NODE_ID, "acknowledgements": acknowledgements,
             "replicated_to": replicated_to}
 
+
 @app.get("/kv/{key}")
 async def get_value(key: str) -> dict:
+    validate_key(key)
     record = storage.get(key)
     if record is None:
         raise HTTPException(status_code=404, detail="Key not found")
     return {**record, "node_id": NODE_ID}
 
+
 @app.put("/internal/replicate/{key}")
 async def receive_replication(key: str, body: ReplicationRequest) -> dict:
-    version = storage.put(key, body.value, body.version)
-    return {"status": "replicated", "key": key, "version": version}
+    validate_key(key)
+    try:
+        stored_version = storage.put(key, body.value, body.version)
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    if stored_version != body.version:
+        raise HTTPException(status_code=409, detail="Stale replica write rejected")
+    return {"status": "replicated", "key": key, "version": stored_version}
