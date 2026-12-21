@@ -249,3 +249,135 @@ Contributions are welcome! Open an issue to discuss ideas, or submit a pull requ
 ## 📄 License
 
 This project is licensed under the MIT License.
+
+
+---
+
+# MiniKV — Replicated Distributed Key-Value Store
+
+MiniKV is a beginner-friendly distributed systems implementation in this repository. It runs three independent FastAPI nodes, each with its own SQLite database, and replicates writes to configured peers over HTTP.
+
+> **Educational prototype, not production storage.** It does not implement consensus, leader election, automatic replica repair, authentication, TLS, or guaranteed strong consistency.
+
+## Architecture
+
+```text
+                  Client
+                    |
+                Node 1 (API)
+                 /       \
+          HTTP replicate  HTTP replicate
+               /             \
+          Node 2             Node 3
+          SQLite             SQLite
+
+      Write quorum = local node + peer acknowledgements
+```
+
+Each node accepts PUT and GET requests. On a write, the receiving node persists locally, sends the key/value/version to peers concurrently, and counts its own acknowledgement plus successful peer responses. If the count is below `WRITE_QUORUM`, it returns HTTP 503. The local write is not rolled back.
+
+## Features
+
+- Three independent service processes with separate SQLite files.
+- PUT and GET key/value API.
+- Synchronous HTTP peer replication.
+- Configurable write quorum.
+- Per-key version numbers.
+- Health and cluster configuration endpoints.
+- Docker Compose deployment.
+- Pytest suite and GitHub Actions CI.
+
+## Run with Docker Compose
+
+Requires Docker Engine and the Docker Compose plugin.
+
+```bash
+docker compose up --build
+```
+
+| Node | URL |
+|---|---|
+| Node 1 | http://localhost:8001 |
+| Node 2 | http://localhost:8002 |
+| Node 3 | http://localhost:8003 |
+
+Health check: `curl http://localhost:8001/health`
+
+Write a value:
+
+```bash
+curl -X PUT http://localhost:8001/kv/greeting \
+  -H 'Content-Type: application/json' \
+  -d '{"value":"hello distributed world"}'
+```
+
+Read from another node: `curl http://localhost:8002/kv/greeting`
+
+Inspect node configuration: `curl http://localhost:8001/cluster`
+
+Stop with `docker compose down`. Named volumes preserve data. Use `docker compose down -v` to delete volumes too.
+
+## Run locally without Docker
+
+Use Python 3.11+ (3.12 recommended).
+
+```bash
+python3 -m venv .venv
+source .venv/bin/activate
+pip install -r requirements.txt
+```
+
+Start each command in a separate terminal from the repository root:
+
+```bash
+NODE_ID=node1 DATABASE_PATH=data/node1.db PEERS=http://localhost:8002,http://localhost:8003 WRITE_QUORUM=2 uvicorn app.main:app --port 8001
+
+NODE_ID=node2 DATABASE_PATH=data/node2.db PEERS=http://localhost:8001,http://localhost:8003 WRITE_QUORUM=2 uvicorn app.main:app --port 8002
+
+NODE_ID=node3 DATABASE_PATH=data/node3.db PEERS=http://localhost:8001,http://localhost:8002 WRITE_QUORUM=2 uvicorn app.main:app --port 8003
+```
+
+## API
+
+- `GET /health`: returns node ID and health status.
+- `GET /cluster`: returns node ID, peers, quorum, cluster size, and local key count.
+- `PUT /kv/{key}`: accepts JSON `{"value":"hello"}`, stores and replicates. Returns 503 if quorum is not reached; local data may still be stored.
+- `GET /kv/{key}`: reads the local replica or returns 404.
+- `PUT /internal/replicate/{key}`: internal peer replication endpoint.
+
+## Configuration
+
+| Variable | Default | Description |
+|---|---|---|
+| `NODE_ID` | node1 | Node identity |
+| `DATABASE_PATH` | data/<NODE_ID>.db | SQLite file |
+| `PEERS` | empty | Comma-separated peer base URLs |
+| `WRITE_QUORUM` | 1 | Required acknowledgements including local node |
+| `REQUEST_TIMEOUT` | 2.0 | Peer request timeout in seconds |
+
+For three nodes, quorum 2 means the local node and at least one peer must acknowledge. Quorum 3 requires every node.
+
+## Tests
+
+```bash
+pytest -q
+```
+
+Tests use temporary SQLite files and do not require Docker.
+
+## Limitations
+
+1. **No consensus or leader election:** concurrent writes on different nodes can diverge.
+2. **Local versions only:** counters are not globally unique; concurrent updates can conflict.
+3. **No read repair:** GET reads only the node contacted.
+4. **No anti-entropy:** offline nodes do not automatically catch up.
+5. **Partial writes:** quorum failure does not roll back the local database write.
+6. **No security layer:** no authentication, authorization, or TLS.
+7. **SQLite is local storage:** it keeps the demo simple, not production scale.
+
+## Suggested experiments
+
+- Stop one peer and test whether quorum 2 remains reachable.
+- Stop both peers and observe a quorum failure.
+- Set quorum to 3 and compare availability.
+- Restart a node and verify its SQLite volume preserves local data.
